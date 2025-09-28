@@ -1,0 +1,554 @@
+# Create a version with persistent chat/messages and persistent password configs in localStorage.
+from pathlib import Path
+
+html = r"""<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Triângulo Azul — Hub (Persist)</title>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  :root{ --bg:#0b1224; --card:#111b33; --muted:#93a3b8; }
+  html,body{height:100%}
+  body{ background:var(--bg); color:#eaf0ff; position:relative; overflow:hidden; }
+  body::after{
+    content:"";
+    position:fixed; inset:0;
+    background: radial-gradient(60vmax 60vmax at 50% 35%, rgba(59,130,246,.12), transparent 60%);
+    pointer-events:none; z-index:0;
+  }
+  .wm::before{
+    content:"";
+    position:fixed; left:50%; top:55%; transform:translate(-50%,-50%);
+    width:70vmin; height:70vmin;
+    background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,0) 60%);
+    -webkit-clip-path:polygon(50% 6%,5% 94%,95% 94%); clip-path:polygon(50% 6%,5% 94%,95% 94%);
+    opacity:.18; filter:blur(2px); pointer-events:none; z-index:0;
+  }
+  .glass{ background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,.02)); backdrop-filter:blur(8px); }
+  .elev{ box-shadow:0 10px 30px rgba(0,0,0,.35); }
+  .tab{ cursor:pointer; }
+  .card{ background:var(--card); border:1px solid rgba(255,255,255,.08); }
+  .pill{ background:#0f1a36; border:1px solid rgba(255,255,255,.08); }
+  .input{ background:#0c1530; border:1px solid rgba(255,255,255,.08); color:#eaf0ff; }
+  .btn{ transition:.15s transform ease,.15s filter ease; }
+  .btn:active{ transform:translateY(1px) scale(.99); filter:brightness(.95); }
+  .img-cover{ object-fit:cover; width:100%; height:160px; border-radius:.5rem; border:1px solid rgba(255,255,255,.08); }
+</style>
+</head>
+<body class="min-h-screen flex flex-col wm">
+
+<header class="glass elev border-b border-white/10 px-4 md:px-6 py-3 flex items-center justify-between relative z-10">
+  <div class="flex items-center gap-3">
+    <div class="w-8 h-8" aria-hidden="true"
+         style="-webkit-clip-path: polygon(50% 5%, 5% 95%, 95% 95%);
+                clip-path: polygon(50% 5%, 5% 95%, 95% 95%);
+                background: linear-gradient(180deg,#60a5fa,#1d4ed8)"></div>
+    <h1 class="text-xl font-semibold tracking-wide">Triângulo Azul — Hub</h1>
+    <span class="text-xs text-slate-300 hidden md:inline-block">persist</span>
+  </div>
+  <div class="flex items-center gap-2">
+    <span id="userName" class="ml-1 text-slate-200"></span>
+    <button id="lockBtn" class="btn hidden px-3 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-white/10">Sair e bloquear</button>
+  </div>
+</header>
+
+<!-- Login -->
+<section id="loginScreen" class="flex-1 grid place-items-center p-6 relative z-10">
+  <div class="card elev rounded-xl p-6 w-full max-w-md">
+    <h2 class="text-2xl font-semibold mb-2">Entrar</h2>
+    <p class="text-sm text-slate-300 mb-4">Digite a senha geral para continuar.</p>
+    <div class="space-y-3">
+      <input id="loginPassword" type="password" placeholder="Senha geral" class="input w-full rounded px-3 py-2" autocomplete="current-password" />
+      <button id="loginBtn" class="btn w-full bg-blue-600 hover:bg-blue-500 text-white rounded px-4 py-2">Entrar</button>
+      <p id="loginError" class="text-red-400 text-sm opacity-0 transition-opacity">Senha incorreta.</p>
+    </div>
+  </div>
+</section>
+
+<!-- Hub -->
+<main id="hub" class="hidden flex-1 flex flex-col relative z-10">
+  <!-- Tabs -->
+  <nav class="glass border-b border-white/10 px-3 md:px-5 py-2 flex gap-2 overflow-x-auto">
+    <div class="tab pill px-3 py-1 rounded text-slate-200 hover:bg-white/10" data-tab="patentes">Patentes</div>
+    <div class="tab pill px-3 py-1 rounded text-slate-200 hover:bg-white/10" data-tab="missoes">Missões</div>
+    <div class="tab pill px-3 py-1 rounded text-slate-200 hover:bg-white/10" data-tab="noticias">Notícias</div>
+    <div class="tab pill px-3 py-1 rounded text-slate-200 hover:bg-white/10" data-tab="chat">Chat</div>
+    <div class="tab pill px-3 py-1 rounded text-slate-200 hover:bg-white/10" data-tab="config">Configurações</div>
+    <div class="ml-auto"></div>
+    <button id="editorModeBtn" class="btn px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white">Ativar Modo Editor</button>
+  </nav>
+
+  <!-- Conteúdo -->
+  <section id="tabContents" class="flex-1 overflow-auto p-4 md:p-6 space-y-6">
+    <!-- Patentes -->
+    <div id="patentes" class="tabContent hidden">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-xl font-semibold">Patentes</h3>
+        <div class="flex gap-2">
+          <button id="addCargoBtn" class="btn hidden px-3 py-1 rounded bg-blue-600 hover:bg-blue-500">Adicionar Cargo</button>
+          <button id="editCargoBtn" class="btn hidden px-3 py-1 rounded bg-slate-700 hover:bg-slate-600">Editar Cargo</button>
+          <button id="delCargoBtn" class="btn hidden px-3 py-1 rounded bg-red-600 hover:bg-red-500">Excluir Cargo</button>
+        </div>
+      </div>
+      <ul id="patentesList" class="grid md:grid-cols-2 gap-3"></ul>
+    </div>
+
+    <!-- Missões -->
+    <div id="missoes" class="tabContent hidden">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-xl font-semibold">Missões</h3>
+        <button id="addMissaoBtn" class="btn hidden px-3 py-1 rounded bg-blue-600 hover:bg-blue-500">Adicionar Missão</button>
+      </div>
+      <form id="missaoForm" class="hidden card rounded-lg p-4 mb-4 grid md:grid-cols-4 gap-3">
+        <input type="hidden" id="missaoId" />
+        <div><label class="text-sm">Título</label><input id="missaoTitulo" class="input w-full rounded px-3 py-2" /></div>
+        <div><label class="text-sm">Data</label><input id="missaoData" type="date" class="input w-full rounded px-3 py-2" /></div>
+        <div class="md:col-span-2"><label class="text-sm">Escalados</label><input id="missaoEscalados" class="input w-full rounded px-3 py-2" /></div>
+        <div class="md:col-span-4"><label class="text-sm">Plano</label><textarea id="missaoPlano" rows="3" class="input w-full rounded px-3 py-2"></textarea></div>
+        <div class="md:col-span-4 flex gap-2 justify-end">
+          <button type="button" id="cancelMissaoBtn" class="btn px-3 py-2 rounded bg-slate-700 hover:bg-slate-600">Cancelar</button>
+          <button type="submit" class="btn px-3 py-2 rounded bg-emerald-600 hover:bg-emerald-500">Salvar</button>
+        </div>
+      </form>
+      <ul id="missoesList" class="grid md:grid-cols-2 gap-3"></ul>
+    </div>
+
+    <!-- Notícias -->
+    <div id="noticias" class="tabContent hidden">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-xl font-semibold">Notícias</h3>
+        <button id="addNoticiaBtn" class="btn hidden px-3 py-1 rounded bg-blue-600 hover:bg-blue-500">Adicionar Notícia</button>
+      </div>
+      <form id="noticiaForm" class="hidden card rounded-lg p-4 mb-4 grid md:grid-cols-4 gap-3">
+        <input type="hidden" id="noticiaId" />
+        <div class="md:col-span-2"><label class="text-sm">Título</label><input id="noticiaTitulo" class="input w-full rounded px-3 py-2" /></div>
+        <div class="md:col-span-2"><label class="text-sm">Autor</label><input id="noticiaAutor" class="input w-full rounded px-3 py-2" placeholder="Nome de quem publicou" /></div>
+        <div class="md:col-span-2"><label class="text-sm">Link</label><input id="noticiaLink" class="input w-full rounded px-3 py-2" placeholder="https://..." /></div>
+        <div class="md:col-span-2"><label class="text-sm">URL da Imagem (opcional)</label><input id="noticiaImg" class="input w-full rounded px-3 py-2" placeholder="https://imagem.jpg" /></div>
+        <div class="md:col-span-4"><label class="text-sm">Resumo</label><textarea id="noticiaResumo" rows="3" class="input w-full rounded px-3 py-2"></textarea></div>
+        <div class="md:col-span-4 flex gap-2 justify-end">
+          <button type="button" id="cancelNoticiaBtn" class="btn px-3 py-2 rounded bg-slate-700 hover:bg-slate-600">Cancelar</button>
+          <button type="submit" class="btn px-3 py-2 rounded bg-emerald-600 hover:bg-emerald-500">Salvar</button>
+        </div>
+      </form>
+      <div id="noticiasList" class="grid md:grid-cols-2 xl:grid-cols-3 gap-4"></div>
+    </div>
+
+    <!-- Chat -->
+    <div id="chat" class="tabContent hidden">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-xl font-semibold">Chat</h3>
+        <div class="text-xs text-slate-400">Enter para enviar</div>
+      </div>
+      <div id="chatBox" class="card rounded-xl p-3 h-[55vh] overflow-auto space-y-2"></div>
+      <div class="mt-3 flex gap-2">
+        <input id="chatInput" class="input flex-1 rounded px-3 py-2" placeholder="Mensagem..." />
+        <button id="sendChatBtn" class="btn px-4 py-2 rounded bg-blue-600 hover:bg-blue-500">Enviar</button>
+      </div>
+    </div>
+
+    <!-- Configurações -->
+    <div id="config" class="tabContent hidden">
+      <h3 class="text-xl font-semibold mb-3">Configurações</h3>
+      <div class="grid md:grid-cols-2 gap-4">
+        <div class="card rounded-lg p-4 space-y-3">
+          <h4 class="font-medium">Senhas (persistentes)</h4>
+          <label class="text-sm">Senha Geral</label>
+          <input id="senhaGeralInput" type="password" class="input w-full rounded px-3 py-2" />
+          <label class="text-sm">Senha Editor</label>
+          <input id="senhaEditorInput" type="password" class="input w-full rounded px-3 py-2" />
+          <button id="saveConfigBtn" class="btn hidden px-3 py-2 rounded bg-emerald-600 hover:bg-emerald-500">Salvar</button>
+          <p class="text-xs text-slate-400">As senhas são salvas no seu navegador (localStorage).</p>
+        </div>
+        <div class="card rounded-lg p-4 space-y-3">
+          <h4 class="font-medium">Dados</h4>
+          <button id="clearAllBtn" class="btn hidden px-3 py-2 rounded bg-red-600 hover:bg-red-500">Limpar tudo (missões, notícias, chat)</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+// ======= PERSISTÊNCIA =======
+const KEYS = {
+  missoes: 'ta_missoes',
+  noticias: 'ta_noticias',
+  chat: 'ta_chat',
+  cfg_geral: 'ta_cfg_senhaGeral',
+  cfg_editor: 'ta_cfg_senhaEditor',
+  displayName: 'taDisplayName'
+};
+
+// Sempre pedir senha ao abrir
+const ALWAYS_ASK_LOGIN = true;
+
+// Carregar senhas persistidas (se houver)
+let senhaGeral = localStorage.getItem(KEYS.cfg_geral) || 'Pato';
+let senhaEditor = localStorage.getItem(KEYS.cfg_editor) || '191';
+let editorAtivo = false;
+
+// Estado principal
+const S = {
+  missoes: JSON.parse(localStorage.getItem(KEYS.missoes) || '[]'),
+  noticias: JSON.parse(localStorage.getItem(KEYS.noticias) || '[]'),
+  chat:    JSON.parse(localStorage.getItem(KEYS.chat)    || '[]'),
+  patentes: JSON.parse(localStorage.getItem('ta_patentes') || '{}')
+};
+if (Object.keys(S.patentes).length === 0){
+  S.patentes = {
+    'Líderes': ['Pedro','Daniel','Lucas'],
+    'Guardião': ['Davi Gabriel'],
+    'Agente': ['Lucas','Mateus'],
+    'Papel': ['Bento','Heitor Fernandes'],
+    'Lancheira': ['Daniel Cardoso','Davi Henrique','Heitor Braga']
+  };
+}
+
+// Helpers
+const $ = s => document.querySelector(s);
+const $$ = s => Array.from(document.querySelectorAll(s));
+function show(el, flag){ el.classList.toggle('hidden', !flag); }
+function uid(){ return 'id_' + Date.now() + '_' + Math.random().toString(36).slice(2,8); }
+function fmtDate(iso){ if(!iso) return ''; const d = new Date(iso); return isNaN(d)? iso : d.toLocaleDateString(); }
+function saveAll(){
+  localStorage.setItem(KEYS.missoes, JSON.stringify(S.missoes));
+  localStorage.setItem(KEYS.noticias, JSON.stringify(S.noticias));
+  localStorage.setItem(KEYS.chat, JSON.stringify(S.chat));
+  localStorage.setItem('ta_patentes', JSON.stringify(S.patentes));
+}
+
+// Elementos
+const els = {
+  loginScreen: $('#loginScreen'),
+  hub: $('#hub'),
+  loginBtn: $('#loginBtn'),
+  loginPwd: $('#loginPassword'),
+  loginError: $('#loginError'),
+  lockBtn: $('#lockBtn'),
+  editorModeBtn: $('#editorModeBtn'),
+  userName: $('#userName'),
+
+  // Patentes
+  patentesList: $('#patentesList'),
+  addCargoBtn: $('#addCargoBtn'),
+  editCargoBtn: $('#editCargoBtn'),
+  delCargoBtn: $('#delCargoBtn'),
+
+  // Missões
+  addMissaoBtn: $('#addMissaoBtn'),
+  missaoForm: $('#missaoForm'),
+  missaoId: $('#missaoId'),
+  missaoTitulo: $('#missaoTitulo'),
+  missaoData: $('#missaoData'),
+  missaoEscalados: $('#missaoEscalados'),
+  missaoPlano: $('#missaoPlano'),
+  cancelMissaoBtn: $('#cancelMissaoBtn'),
+  missoesList: $('#missoesList'),
+
+  // Notícias
+  addNoticiaBtn: $('#addNoticiaBtn'),
+  noticiaForm: $('#noticiaForm'),
+  noticiaId: $('#noticiaId'),
+  noticiaTitulo: $('#noticiaTitulo'),
+  noticiaAutor: $('#noticiaAutor'),
+  noticiaLink: $('#noticiaLink'),
+  noticiaImg:  $('#noticiaImg'),
+  noticiaResumo: $('#noticiaResumo'),
+  cancelNoticiaBtn: $('#cancelNoticiaBtn'),
+  noticiasList: $('#noticiasList'),
+
+  // Chat
+  chatBox: $('#chatBox'),
+  chatInput: $('#chatInput'),
+  sendChatBtn: $('#sendChatBtn'),
+
+  // Config
+  saveConfigBtn: $('#saveConfigBtn'),
+  senhaGeralInput: $('#senhaGeralInput'),
+  senhaEditorInput: $('#senhaEditorInput'),
+  clearAllBtn: $('#clearAllBtn'),
+};
+
+// Nome exibido
+let displayName = localStorage.getItem(KEYS.displayName) || '';
+els.userName.textContent = displayName ? '• ' + displayName : '';
+
+// Login/Logout
+function setLoggedIn(flag){
+  if (ALWAYS_ASK_LOGIN && flag) localStorage.removeItem('taLoggedIn');
+  else localStorage.setItem('taLoggedIn', flag? '1':'0');
+  show(els.loginScreen, !flag);
+  show(els.hub, flag);
+  els.lockBtn.classList.toggle('hidden', !flag);
+  if (flag){ showTab('missoes'); renderAll(); }
+}
+function doLogin(){
+  const pwd = (els.loginPwd.value||'').trim();
+  if (pwd === senhaGeral){
+    els.loginError.style.opacity = '0';
+    setLoggedIn(true);
+  } else {
+    els.loginError.style.opacity = '1';
+    setTimeout(()=> els.loginError.style.opacity='0', 1500);
+  }
+}
+els.loginBtn.addEventListener('click', doLogin);
+els.loginPwd.addEventListener('keydown', e=>{ if(e.key==='Enter') doLogin(); });
+
+els.lockBtn.addEventListener('click', ()=>{
+  editorAtivo = false;
+  setLoggedIn(false);
+  els.loginPwd.value='';
+});
+
+// Sempre pedir senha ao abrir
+setLoggedIn(false);
+
+// Tabs
+$$('.tab').forEach(t=> t.addEventListener('click', ()=> showTab(t.dataset.tab)));
+function showTab(id){ $$('.tabContent').forEach(c=> c.classList.add('hidden')); $('#'+id).classList.remove('hidden'); }
+
+// Editor
+function updateEditorUI(){
+  [els.addMissaoBtn, els.addNoticiaBtn, els.saveConfigBtn, els.clearAllBtn, els.addCargoBtn, els.editCargoBtn, els.delCargoBtn].forEach(b=> b && b.classList.toggle('hidden', !editorAtivo));
+  els.missaoForm.classList.add('hidden'); els.noticiaForm.classList.add('hidden');
+  renderAll();
+}
+els.editorModeBtn.addEventListener('click', ()=>{
+  const input = prompt('Senha de editor:');
+  if ((input||'').trim() === senhaEditor){
+    editorAtivo = !editorAtivo;
+    alert('Modo Editor ' + (editorAtivo? 'ativado':'desativado'));
+    updateEditorUI();
+  } else {
+    alert('Senha de editor incorreta.');
+  }
+});
+
+// ================= Patentes =================
+function renderPatentes(){
+  els.patentesList.innerHTML = '';
+  for(const cargo in S.patentes){
+    const names = S.patentes[cargo].join(', ');
+    const li = document.createElement('li');
+    li.className = 'card rounded-lg p-4 flex items-center justify-between';
+    li.innerHTML = `<div><div class="text-sm text-slate-400">${cargo}</div><div class="text-lg">${names}</div></div>`;
+    els.patentesList.appendChild(li);
+  }
+}
+els.addCargoBtn.addEventListener('click', ()=>{
+  const cargo = prompt('Nome do cargo:');
+  if(!cargo) return;
+  if(S.patentes[cargo]){ alert('Cargo já existe.'); return; }
+  const nomes = prompt('Nomes (separe por vírgula):') || '';
+  S.patentes[cargo] = nomes.split(',').map(s=>s.trim()).filter(Boolean);
+  saveAll(); renderPatentes();
+});
+els.editCargoBtn.addEventListener('click', ()=>{
+  const cargo = prompt('Qual cargo editar?');
+  if(!cargo || !S.patentes[cargo]){ alert('Cargo não encontrado.'); return; }
+  const novo = prompt(`Nomes para "${cargo}"`, S.patentes[cargo].join(', '));
+  if(novo!=null){
+    S.patentes[cargo] = novo.split(',').map(s=>s.trim()).filter(Boolean);
+    saveAll(); renderPatentes();
+  }
+});
+els.delCargoBtn.addEventListener('click', ()=>{
+  const cargo = prompt('Qual cargo excluir?');
+  if(!cargo || !S.patentes[cargo]){ alert('Cargo não encontrado.'); return; }
+  if(confirm(`Excluir o cargo "${cargo}"?`)){
+    delete S.patentes[cargo];
+    saveAll(); renderPatentes();
+  }
+});
+
+// ================= Missões =================
+function openMissaoForm(m=null){
+  if(!editorAtivo) return;
+  show(els.missaoForm, true);
+  els.missaoId.value = m?.id || '';
+  els.missaoTitulo.value = m?.titulo || '';
+  els.missaoData.value = m?.data ? m.data.slice(0,10) : '';
+  els.missaoEscalados.value = (m?.escalados||[]).join(', ');
+  els.missaoPlano.value = m?.plano || '';
+  els.missaoTitulo.focus();
+}
+function closeMissaoForm(){ show(els.missaoForm, false); }
+els.addMissaoBtn.addEventListener('click', ()=> openMissaoForm());
+els.cancelMissaoBtn.addEventListener('click', closeMissaoForm);
+els.missaoForm.addEventListener('submit', e=>{
+  e.preventDefault();
+  const id = els.missaoId.value || uid();
+  const obj = {
+    id,
+    titulo: els.missaoTitulo.value.trim(),
+    data: els.missaoData.value || '',
+    escalados: els.missaoEscalados.value.split(',').map(s=>s.trim()).filter(Boolean),
+    plano: els.missaoPlano.value.trim()
+  };
+  const i = S.missoes.findIndex(x=>x.id===id);
+  if(i>=0) S.missoes[i] = obj; else S.missoes.push(obj);
+  saveAll(); closeMissaoForm(); renderMissoes();
+});
+function renderMissoes(){
+  S.missoes.sort((a,b)=>(a.data||'').localeCompare(b.data||''));
+  els.missoesList.innerHTML = '';
+  if(!S.missoes.length){ els.missoesList.innerHTML = '<div class="text-slate-400">Sem missões.</div>'; return; }
+  S.missoes.forEach(m=>{
+    const li = document.createElement('li');
+    li.className = 'card rounded-lg p-4 space-y-2';
+    li.innerHTML = `
+      <div class="flex items-center justify-between">
+        <div class="text-lg font-semibold">${m.titulo||'Sem título'}</div>
+        <div class="text-sm text-slate-300">${fmtDate(m.data)}</div>
+      </div>
+      <div class="text-sm text-slate-300"><span class="text-slate-400">Escalados:</span> ${(m.escalados||[]).join(', ')||'—'}</div>
+      <div class="text-sm whitespace-pre-wrap">${m.plano||'—'}</div>
+      ${editorAtivo?`
+      <div class="pt-2 flex gap-2 justify-end">
+        <button data-act="e" class="btn px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 text-sm">Editar</button>
+        <button data-act="d" class="btn px-3 py-1 rounded bg-red-600 hover:bg-red-500 text-sm">Excluir</button>
+      </div>`:''}
+    `;
+    if(editorAtivo){
+      li.querySelector('[data-act="e"]').onclick = ()=> openMissaoForm(m);
+      li.querySelector('[data-act="d"]').onclick = ()=>{
+        if(confirm('Excluir missão?')){
+          S.missoes = S.missoes.filter(x=>x.id!==m.id);
+          saveAll(); renderMissoes();
+        }
+      };
+    }
+    els.missoesList.appendChild(li);
+  });
+}
+
+// ================= Notícias (agora com autor e imagem) =================
+function openNoticiaForm(n=null){
+  if(!editorAtivo) return;
+  show(els.noticiaForm, true);
+  els.noticiaId.value = n?.id || '';
+  els.noticiaTitulo.value = n?.titulo || '';
+  els.noticiaAutor.value = n?.autor || '';
+  els.noticiaLink.value = n?.link || '';
+  els.noticiaImg.value  = n?.img  || '';
+  els.noticiaResumo.value = n?.resumo || '';
+  els.noticiaTitulo.focus();
+}
+function closeNoticiaForm(){ show(els.noticiaForm, false); }
+els.addNoticiaBtn.addEventListener('click', ()=> openNoticiaForm());
+els.cancelNoticiaBtn.addEventListener('click', closeNoticiaForm);
+els.noticiaForm.addEventListener('submit', e=>{
+  e.preventDefault();
+  const id = els.noticiaId.value || uid();
+  const obj = {
+    id,
+    titulo: els.noticiaTitulo.value.trim(),
+    autor: els.noticiaAutor.value.trim(),
+    link: els.noticiaLink.value.trim(),
+    img:  els.noticiaImg.value.trim(),
+    resumo: els.noticiaResumo.value.trim()
+  };
+  const i = S.noticias.findIndex(x=>x.id===id);
+  if(i>=0) S.noticias[i] = obj; else S.noticias.push(obj);
+  saveAll(); closeNoticiaForm(); renderNoticias();
+});
+function renderNoticias(){
+  els.noticiasList.innerHTML = '';
+  if(!S.noticias.length){ els.noticiasList.innerHTML = '<div class="text-slate-400">Sem notícias.</div>'; return; }
+  S.noticias.forEach(n=>{
+    const card = document.createElement('article');
+    card.className = 'card rounded-xl p-4 space-y-2';
+    card.innerHTML = `
+      ${n.img ? `<img src="${n.img}" alt="imagem" class="img-cover" onerror="this.style.display='none'">` : ''}
+      <div class="flex items-center justify-between gap-2">
+        <div class="text-lg font-semibold">${n.titulo||'Sem título'}</div>
+        ${n.autor ? `<div class="text-xs text-slate-400">por ${n.autor}</div>`:''}
+      </div>
+      <div class="text-sm">${n.link? `<a class="underline text-blue-400" target="_blank" href="${n.link}">Abrir link</a>`:'—'}</div>
+      <div class="text-sm whitespace-pre-wrap">${n.resumo||'—'}</div>
+      ${editorAtivo?`
+      <div class="pt-2 flex gap-2 justify-end">
+        <button data-act="e" class="btn px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 text-sm">Editar</button>
+        <button data-act="d" class="btn px-3 py-1 rounded bg-red-600 hover:bg-red-500 text-sm">Excluir</button>
+      </div>`:''}
+    `;
+    if(editorAtivo){
+      card.querySelector('[data-act="e"]').onclick = ()=> openNoticiaForm(n);
+      card.querySelector('[data-act="d"]').onclick = ()=>{
+        if(confirm('Excluir notícia?')){
+          S.noticias = S.noticias.filter(x=>x.id!==n.id);
+          saveAll(); renderNoticias();
+        }
+      };
+    }
+    els.noticiasList.appendChild(card);
+  });
+}
+
+// ================= Chat (persistente) =================
+function renderChat(){
+  els.chatBox.innerHTML = '';
+  S.chat.forEach(msg=>{
+    const row = document.createElement('div');
+    row.className = 'flex';
+    row.innerHTML = `
+      <div class="flex-1 p-2 rounded-lg bg-white/5 border border-white/10">
+        <div class="text-xs text-slate-400">${new Date(msg.t).toLocaleString()} ${msg.name? '• '+msg.name:''}</div>
+        <div class="whitespace-pre-wrap text-sm mt-1">${msg.text}</div>
+        ${editorAtivo?`<div class="pt-1 text-right"><button data-id="${msg.id}" class="btn text-xs px-2 py-1 rounded bg-red-600/80 hover:bg-red-500">Apagar</button></div>`:''}
+      </div>`;
+    if(editorAtivo){
+      row.querySelector('button')?.addEventListener('click', ()=>{
+        S.chat = S.chat.filter(x=>x.id!==msg.id);
+        saveAll(); renderChat();
+      });
+    }
+    els.chatBox.appendChild(row);
+  });
+  els.chatBox.scrollTop = els.chatBox.scrollHeight;
+}
+function uid(){ return 'id_' + Date.now() + '_' + Math.random().toString(36).slice(2,8); }
+function sendChat(){
+  const text = ($('#chatInput').value||'').trim();
+  if(!text) return;
+  S.chat.push({ id: uid(), t: Date.now(), text, name: displayName || '' });
+  $('#chatInput').value='';
+  saveAll(); renderChat();
+}
+els.sendChatBtn.addEventListener('click', sendChat);
+els.chatInput.addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); sendChat(); }});
+
+// ================= Config (senhas persistentes) =================
+els.saveConfigBtn.addEventListener('click', ()=>{
+  const g = (els.senhaGeralInput.value||'').trim();
+  const e = (els.senhaEditorInput.value||'').trim();
+  if(g){ senhaGeral = g; localStorage.setItem(KEYS.cfg_geral, g); }
+  if(e){ senhaEditor = e; localStorage.setItem(KEYS.cfg_editor, e); }
+  els.senhaGeralInput.value=''; els.senhaEditorInput.value='';
+  alert('Senhas atualizadas e salvas no navegador.');
+});
+els.clearAllBtn.addEventListener('click', ()=>{
+  if(!editorAtivo) return;
+  if(confirm('Limpar missões, notícias e chat?')){
+    S.missoes=[]; S.noticias=[]; S.chat=[];
+    saveAll(); renderAll();
+  }
+});
+
+// Render
+function showTab(id){ $$('.tabContent').forEach(c=> c.classList.add('hidden')); $('#'+id).classList.remove('hidden'); }
+function renderAll(){ renderPatentes(); renderMissoes(); renderNoticias(); renderChat(); }
+renderAll();
+
+</script>
+</body>
+</html>
+"""
+Path('/mnt/data/ta_pro_persist.html').write_text(html, encoding='utf-8')
+print("Arquivo salvo em /mnt/data/ta_pro_persist.html")
